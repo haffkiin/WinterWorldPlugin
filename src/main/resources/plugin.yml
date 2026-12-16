@@ -1,0 +1,14 @@
+name: WinterWorldPlugin
+version: 1.0.0
+main: com.novisvet.winterworld.WinterWorldPlugin
+api-version: '1.21'
+description: "Настоящий ванильный снегопад по всему миру, автоматический снег в новых/непрогруженных чанках и нетающий снег."
+commands:
+  winterworld:
+    description: Управление настоящей ванильной зимой
+    usage: /winterworld [status|on|off|snownow]
+    aliases: [ww, зимамир]
+permissions:
+  winterworld.admin:
+    description: Управление WinterWorldPlugin
+    default: op
