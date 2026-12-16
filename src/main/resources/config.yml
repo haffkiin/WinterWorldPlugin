@@ -12,7 +12,7 @@ cover-surface-on-chunk-load: false
 prevent-snow-melt: true
 
 # Подсыпать свежий снег на открытые блоки во время ванильного снегопада.
-snow-accumulate-during-storm: false
+snow-accumulate-during-storm: true
 
 # Максимальная обычная толщина снега при наслаивании (3 слоя; 0 = бесконечно слоёв).
 max-snow-layers: 3
@@ -40,9 +40,9 @@ chunks-per-tick: 16
 
 # Частый / бесконечный снегопад.
 frequent-snowfall:
-  enabled: false
+  enabled: true
   # Бесконечный снегопад без перерывов (true = снег идёт всегда).
-  eternal: false
+  eternal: true
   # Максимум секунд ясной погоды между снегопадами (180 = не реже раза в 3 минуты)
   max-clear-seconds: 180
   # Длительность одного снегопада (в секундах): от 4 до 7 минут
