@@ -128,6 +128,36 @@ public final class WinterWorldCheck {
         }
         check(normalSpots > driftSpots * 10 && driftSpots > 0, "rare drifts occur rarely on natural ground");
 
+        // 8b. Varied per-column snow layer cap (1, 2, or 3 randomly by position)
+        check(WinterWorldPlugin.variedMaxSnowLayers(0, 10, 20) == 0, "0 means infinite layers");
+        check(WinterWorldPlugin.variedMaxSnowLayers(1, 10, 20) == 1, "base 1 always returns 1");
+        int[] counts = new int[4];
+        for (int gx = -20; gx < 20; gx++) {
+            for (int gz = -20; gz < 20; gz++) {
+                int cap = WinterWorldPlugin.variedMaxSnowLayers(3, gx, gz);
+                check(cap >= 1 && cap <= 3, "varied cap must be in 1..3");
+                check(cap == WinterWorldPlugin.variedMaxSnowLayers(3, gx, gz), "varied cap must be deterministic per column");
+                counts[cap]++;
+            }
+        }
+        check(counts[1] > 350 && counts[2] > 350 && counts[3] > 350,
+                "varied cap should distribute across 1, 2 and 3 layers: " + counts[1] + "/" + counts[2] + "/" + counts[3]);
+        int variedSaw1 = 0, variedSaw2 = 0, variedSaw3 = 0;
+        for (int gx = 0; gx < 30; gx++) {
+            for (int gz = 0; gz < 30; gz++) {
+                int cap = WinterWorldPlugin.effectiveMaxSnowLayers(3, 3, gx, gz, "GRASS_BLOCK", true);
+                check(cap >= 1 && cap <= 3, "effective varied cap in 1..3");
+                if (cap == 1) variedSaw1++;
+                else if (cap == 2) variedSaw2++;
+                else if (cap == 3) variedSaw3++;
+                check(WinterWorldPlugin.effectiveMaxSnowLayers(3, 3, gx, gz, "OAK_PLANKS", true) >= 1
+                        && WinterWorldPlugin.effectiveMaxSnowLayers(3, 3, gx, gz, "OAK_PLANKS", true) <= 3,
+                        "built blocks also vary in 1..3");
+            }
+        }
+        check(variedSaw1 > 0 && variedSaw2 > 0 && variedSaw3 > 0,
+                "effectiveMaxSnowLayers with varyLayers=true produces 1, 2, and 3");
+
         // 9. Surface snow reset helper
         check(WinterWorldPlugin.isSurfaceSnowToReset(Material.SNOW), "reset clears SNOW");
         check(WinterWorldPlugin.isSurfaceSnowToReset(Material.SNOW_BLOCK), "reset clears SNOW_BLOCK");

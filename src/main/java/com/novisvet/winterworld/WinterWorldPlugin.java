@@ -73,6 +73,7 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
         getConfig().addDefault("prevent-snow-melt", true);
         getConfig().addDefault("snow-accumulate-during-storm", true);
         getConfig().addDefault("max-snow-layers", 3);
+        getConfig().addDefault("vary-snow-layers", true);
         getConfig().addDefault("rare-drift-max-layers", 3);
         getConfig().addDefault("snowball-damage.enabled", true);
         getConfig().addDefault("snowball-damage.default", 1.0);
@@ -239,19 +240,42 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
         return Math.floorMod(h, 100) < 2;
     }
 
+    public static int variedMaxSnowLayers(int baseMaxLayers, int worldX, int worldZ) {
+        if (baseMaxLayers <= 0) return 0;
+        int base = Math.max(1, Math.min(8, baseMaxLayers));
+        if (base == 1) return 1;
+        long h = (worldX * 341873128712L) ^ (worldZ * 132897987541L);
+        h ^= (h >>> 33);
+        h *= 0xff51afd7ed558ccdL;
+        h ^= (h >>> 33);
+        h *= 0xc4ceb9fe1a85ec53L;
+        h ^= (h >>> 33);
+        return 1 + (int) Math.floorMod(h, base);
+    }
+
     public static int effectiveMaxSnowLayers(
             int baseMaxLayers,
             int rareDriftMaxLayers,
             int worldX,
             int worldZ,
             String supportBlockName) {
+        return effectiveMaxSnowLayers(baseMaxLayers, rareDriftMaxLayers, worldX, worldZ, supportBlockName, false);
+    }
+
+    public static int effectiveMaxSnowLayers(
+            int baseMaxLayers,
+            int rareDriftMaxLayers,
+            int worldX,
+            int worldZ,
+            String supportBlockName,
+            boolean varyLayers) {
         if (baseMaxLayers <= 0) return 0;
         int base = Math.max(1, Math.min(8, baseMaxLayers));
         int rare = Math.max(base, Math.min(8, rareDriftMaxLayers));
         if (rare > base && isNaturalDriftGround(supportBlockName) && isRareDriftSpot(worldX, worldZ)) {
             return rare;
         }
-        return base;
+        return varyLayers ? variedMaxSnowLayers(base, worldX, worldZ) : base;
     }
 
     public static boolean shouldRefreshChunkAfterBiomeChange(boolean biomesChanged, boolean hasSeeingPlayers) {
@@ -694,8 +718,9 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
         if (!(snowBlock.getBlockData() instanceof org.bukkit.block.data.type.Snow snowData)) return;
         int baseMax = getConfig().getInt("max-snow-layers", 3);
         int rareMax = getConfig().getInt("rare-drift-max-layers", 6);
+        boolean varyLayers = getConfig().getBoolean("vary-snow-layers", true);
         int maxLayers = effectiveMaxSnowLayers(
-                baseMax, rareMax, snowBlock.getX(), snowBlock.getZ(), support.getType().name());
+                baseMax, rareMax, snowBlock.getX(), snowBlock.getZ(), support.getType().name(), varyLayers);
         if (shouldConvertSnowToFullBlock(snowData.getLayers(), maxLayers)) {
             snowBlock.setType(Material.SNOW_BLOCK, false);
             return;
