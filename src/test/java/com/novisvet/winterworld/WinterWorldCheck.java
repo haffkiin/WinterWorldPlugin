@@ -1,5 +1,6 @@
 package com.novisvet.winterworld;
 
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 
 public final class WinterWorldCheck {
@@ -190,6 +191,46 @@ public final class WinterWorldCheck {
         check(WinterWorldPlugin.indoorDriftChance(3, 3) > 0.1 && WinterWorldPlugin.indoorDriftChance(3, 3) < 0.4, "d=3 light dusting chance");
         check(WinterWorldPlugin.indoorDriftChance(4, 3) == 0.0, "d>maxDepth zero chance");
 
-        System.out.println("PASS: WinterWorldPlugin biome mapping, safe snow placement, melt protection, and doorway drift");
+        // 11. Snowman pack aggro (like zombified piglins)
+        check(WinterWorldPlugin.canProvokeSnowmanPack(true, GameMode.SURVIVAL), "survival player provokes snowman pack");
+        check(WinterWorldPlugin.canProvokeSnowmanPack(true, GameMode.ADVENTURE), "adventure player provokes snowman pack");
+        check(!WinterWorldPlugin.canProvokeSnowmanPack(true, GameMode.CREATIVE), "creative player does not provoke pack");
+        check(!WinterWorldPlugin.canProvokeSnowmanPack(true, GameMode.SPECTATOR), "spectator does not provoke pack");
+        check(!WinterWorldPlugin.canProvokeSnowmanPack(true, null), "null gamemode does not provoke pack");
+        check(!WinterWorldPlugin.canProvokeSnowmanPack(false, GameMode.SURVIVAL), "respects snowman-pack-aggro.enabled=false");
+
+        check(WinterWorldPlugin.isWithinSnowmanAlertRadius(0.0, 32.0), "same spot within alert radius");
+        check(WinterWorldPlugin.isWithinSnowmanAlertRadius(32.0 * 32.0, 32.0), "exact boundary within alert radius");
+        check(!WinterWorldPlugin.isWithinSnowmanAlertRadius(32.1 * 32.1, 32.0), "outside alert radius");
+        check(!WinterWorldPlugin.isWithinSnowmanAlertRadius(1.0, 0.0), "zero radius alerts nobody");
+        check(!WinterWorldPlugin.isWithinSnowmanAlertRadius(-1.0, 32.0), "negative distance rejected");
+
+        check(WinterWorldPlugin.computeSnowmanAngerExpiryMillis(10_000L, 30) == 40_000L, "30s anger expiry");
+        check(WinterWorldPlugin.computeSnowmanAngerExpiryMillis(10_000L, 0) == 11_000L, "min 1s anger expiry");
+
+        check(WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, true, true, GameMode.SURVIVAL, true, 100.0, 48.0),
+                "keep anger while active, alive, survival, in range");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(40_000L, 40_000L, true, true, GameMode.SURVIVAL, true, 100.0, 48.0),
+                "clear anger when timer expired");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, false, true, GameMode.SURVIVAL, true, 100.0, 48.0),
+                "clear anger when player offline");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, true, false, GameMode.SURVIVAL, true, 100.0, 48.0),
+                "clear anger when player dead");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, true, true, GameMode.CREATIVE, true, 100.0, 48.0),
+                "clear anger when player switched to creative");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, true, true, GameMode.SURVIVAL, false, 100.0, 48.0),
+                "clear anger when player changed world");
+        check(!WinterWorldPlugin.shouldKeepSnowmanAnger(15_000L, 40_000L, true, true, GameMode.SURVIVAL, true, 49.0 * 49.0, 48.0),
+                "clear anger when player escaped beyond maxChaseDistance");
+
+        check(WinterWorldPlugin.isFriendlySnowmanSnowball(true, true), "snowman snowball hitting snowman is friendly fire");
+        check(!WinterWorldPlugin.isFriendlySnowmanSnowball(true, false), "snowman snowball hitting player is hostile");
+        check(!WinterWorldPlugin.isFriendlySnowmanSnowball(false, true), "player snowball hitting snowman is hostile");
+
+        check(WinterWorldPlugin.clampSnowmanChaseSpeed(1.35) == 1.35, "normal chase speed preserved");
+        check(WinterWorldPlugin.clampSnowmanChaseSpeed(0.5) == 1.0, "chase speed floor 1.0");
+        check(WinterWorldPlugin.clampSnowmanChaseSpeed(5.0) == 2.0, "chase speed cap 2.0");
+
+        System.out.println("PASS: WinterWorldPlugin biome mapping, safe snow placement, melt protection, doorway drift, and snowman pack aggro");
     }
 }

@@ -15,8 +15,10 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Snowball;
 import org.bukkit.entity.Snowman;
 import org.bukkit.event.EventHandler;
@@ -26,8 +28,11 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockFormEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.weather.WeatherChangeEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -40,12 +45,16 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Standalone Paper 26.2 plugin for true vanilla winter snowfall across all Overworld chunks,
@@ -54,6 +63,7 @@ import java.util.Set;
 public class WinterWorldPlugin extends JavaPlugin implements Listener, TabCompleter {
 
     private record ChunkRef(String worldName, int x, int z) {}
+    private record SnowmanAnger(UUID targetPlayerId, long expiresAtMillis) {}
 
     private NamespacedKey winterizedKey;
     private NamespacedKey snowResetKey;
@@ -62,6 +72,7 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
     private NamespacedKey reagentRecipeKey;
     private final Queue<ChunkRef> chunkQueue = new ArrayDeque<>();
     private final Set<ChunkRef> queuedSet = new HashSet<>();
+    private final Map<UUID, SnowmanAnger> angrySnowmen = new HashMap<>();
     private final Random random = new Random();
 
     @Override
@@ -78,6 +89,11 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
         getConfig().addDefault("snowball-damage.enabled", true);
         getConfig().addDefault("snowball-damage.default", 1.0);
         getConfig().addDefault("snowball-damage.snowman", 0.5);
+        getConfig().addDefault("snowman-pack-aggro.enabled", true);
+        getConfig().addDefault("snowman-pack-aggro.alert-radius", 32.0);
+        getConfig().addDefault("snowman-pack-aggro.anger-duration-seconds", 30);
+        getConfig().addDefault("snowman-pack-aggro.max-chase-distance", 48.0);
+        getConfig().addDefault("snowman-pack-aggro.speed-multiplier", 1.35);
         getConfig().addDefault("storm-snow-attempts-per-second", 4);
         getConfig().addDefault("reagent-radius", 2);
         getConfig().addDefault("reagent-duration-game-days", 7);
@@ -123,6 +139,9 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
 
         // Keep clear-weather gaps short so snowfall happens frequently
         Bukkit.getScheduler().runTaskTimer(this, this::tickFrequentSnowfall, 100L, 200L);
+
+        // Maintain zombified-piglin-style snowman pack aggro
+        Bukkit.getScheduler().runTaskTimer(this, this::tickAngrySnowmen, 10L, 10L);
 
         getLogger().info("WinterWorldPlugin v1.0.0 enabled! Vanilla winter snowfall & non-melting snow active.");
     }
@@ -208,6 +227,45 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
     public static double computeSnowballDamage(double baseDamage, boolean shooterIsSnowman, double defaultDamage, double snowmanDamage) {
         double target = shooterIsSnowman ? snowmanDamage : defaultDamage;
         return Math.max(baseDamage, Math.max(0.0, target));
+    }
+
+    public static boolean canProvokeSnowmanPack(boolean packAggroEnabled, GameMode attackerMode) {
+        return packAggroEnabled && (attackerMode == GameMode.SURVIVAL || attackerMode == GameMode.ADVENTURE);
+    }
+
+    public static boolean isWithinSnowmanAlertRadius(double distanceSquared, double alertRadius) {
+        return alertRadius > 0.0 && distanceSquared >= 0.0 && distanceSquared <= alertRadius * alertRadius;
+    }
+
+    public static long computeSnowmanAngerExpiryMillis(long nowMillis, int durationSeconds) {
+        long seconds = Math.max(1, durationSeconds);
+        return nowMillis + seconds * 1000L;
+    }
+
+    public static boolean shouldKeepSnowmanAnger(
+            long nowMillis,
+            long expiresAtMillis,
+            boolean targetOnline,
+            boolean targetAlive,
+            GameMode targetMode,
+            boolean sameWorld,
+            double distanceSquared,
+            double maxChaseDistance) {
+        if (nowMillis >= expiresAtMillis) return false;
+        if (!targetOnline || !targetAlive || !sameWorld) return false;
+        if (targetMode != GameMode.SURVIVAL && targetMode != GameMode.ADVENTURE) return false;
+        return maxChaseDistance > 0.0
+                && distanceSquared >= 0.0
+                && distanceSquared <= maxChaseDistance * maxChaseDistance;
+    }
+
+    public static boolean isFriendlySnowmanSnowball(boolean shooterIsSnowman, boolean victimIsSnowman) {
+        return shooterIsSnowman && victimIsSnowman;
+    }
+
+    public static double clampSnowmanChaseSpeed(double configuredSpeed) {
+        if (Double.isNaN(configuredSpeed) || Double.isInfinite(configuredSpeed)) return 1.35;
+        return Math.max(1.0, Math.min(2.0, configuredSpeed));
     }
 
     public static boolean isTreeCanopyBlockName(String name) {
@@ -569,13 +627,184 @@ public class WinterWorldPlugin extends JavaPlugin implements Listener, TabComple
 
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     public void onEntityDamageByEntity(EntityDamageByEntityEvent event) {
-        if (!getConfig().getBoolean("snowball-damage.enabled", true)) return;
-        if (!(event.getDamager() instanceof Snowball sb)) return;
-        if (!(event.getEntity() instanceof LivingEntity)) return;
-        boolean isSnowman = sb.getShooter() instanceof Snowman;
-        double defaultDmg = getConfig().getDouble("snowball-damage.default", 1.0);
-        double snowmanDmg = getConfig().getDouble("snowball-damage.snowman", 0.5);
-        event.setDamage(computeSnowballDamage(event.getDamage(), isSnowman, defaultDmg, snowmanDmg));
+        if (event.getDamager() instanceof Snowball sb) {
+            boolean isSnowmanShooter = sb.getShooter() instanceof Snowman;
+            if (isFriendlySnowmanSnowball(isSnowmanShooter, event.getEntity() instanceof Snowman)) {
+                event.setCancelled(true);
+                return;
+            }
+            if (getConfig().getBoolean("snowball-damage.enabled", true)
+                    && event.getEntity() instanceof LivingEntity) {
+                double defaultDmg = getConfig().getDouble("snowball-damage.default", 1.0);
+                double snowmanDmg = getConfig().getDouble("snowball-damage.snowman", 0.5);
+                event.setDamage(computeSnowballDamage(event.getDamage(), isSnowmanShooter, defaultDmg, snowmanDmg));
+            }
+        }
+
+        if (event.getEntity() instanceof Snowman victim) {
+            Player attacker = resolveAttackingPlayer(event.getDamager());
+            if (attacker != null && canProvokeSnowmanPack(
+                    getConfig().getBoolean("snowman-pack-aggro.enabled", true),
+                    attacker.getGameMode())) {
+                alertSnowmanPack(victim, attacker);
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onEntityTarget(EntityTargetLivingEntityEvent event) {
+        if (!(event.getEntity() instanceof Snowman snowman)) return;
+        SnowmanAnger anger = angrySnowmen.get(snowman.getUniqueId());
+        if (anger == null) return;
+        if (event.getTarget() != null && anger.targetPlayerId().equals(event.getTarget().getUniqueId())) return;
+
+        Player target = Bukkit.getPlayer(anger.targetPlayerId());
+        double maxChase = Math.max(8.0, getConfig().getDouble("snowman-pack-aggro.max-chase-distance", 48.0));
+        long now = System.currentTimeMillis();
+        boolean keep = target != null && shouldKeepSnowmanAnger(
+                now,
+                anger.expiresAtMillis(),
+                target.isOnline(),
+                !target.isDead(),
+                target.getGameMode(),
+                target.getWorld().equals(snowman.getWorld()),
+                target.getWorld().equals(snowman.getWorld())
+                        ? snowman.getLocation().distanceSquared(target.getLocation())
+                        : Double.MAX_VALUE,
+                maxChase);
+        if (keep) {
+            event.setTarget(target);
+        } else {
+            angrySnowmen.remove(snowman.getUniqueId());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerDeath(PlayerDeathEvent event) {
+        clearSnowmanAngerFor(event.getEntity().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        clearSnowmanAngerFor(event.getPlayer().getUniqueId());
+    }
+
+    private Player resolveAttackingPlayer(Entity damager) {
+        if (damager instanceof Player player) return player;
+        if (damager instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) {
+            return shooter;
+        }
+        return null;
+    }
+
+    private void alertSnowmanPack(Snowman victim, Player attacker) {
+        double alertRadius = Math.max(1.0, getConfig().getDouble("snowman-pack-aggro.alert-radius", 32.0));
+        int durationSeconds = Math.max(1, getConfig().getInt("snowman-pack-aggro.anger-duration-seconds", 30));
+        double chaseSpeed = clampSnowmanChaseSpeed(getConfig().getDouble("snowman-pack-aggro.speed-multiplier", 1.35));
+        long expiresAt = computeSnowmanAngerExpiryMillis(System.currentTimeMillis(), durationSeconds);
+
+        var origin = victim.getLocation();
+        int newlyAlerted = 0;
+
+        if (victim.isValid() && !victim.isDead()) {
+            if (enrageSnowman(victim, attacker, expiresAt, chaseSpeed)) {
+                newlyAlerted++;
+            }
+        }
+        for (Entity nearby : victim.getNearbyEntities(alertRadius, alertRadius, alertRadius)) {
+            if (!(nearby instanceof Snowman ally) || !ally.isValid() || ally.isDead()) continue;
+            if (!isWithinSnowmanAlertRadius(ally.getLocation().distanceSquared(origin), alertRadius)) continue;
+            if (enrageSnowman(ally, attacker, expiresAt, chaseSpeed)) {
+                newlyAlerted++;
+            }
+        }
+
+        if (newlyAlerted > 0) {
+            victim.getWorld().playSound(origin, Sound.ENTITY_SNOW_GOLEM_HURT, 1.2f, 0.7f);
+        }
+    }
+
+    private boolean enrageSnowman(Snowman snowman, Player attacker, long expiresAt, double chaseSpeed) {
+        SnowmanAnger prev = angrySnowmen.put(snowman.getUniqueId(), new SnowmanAnger(attacker.getUniqueId(), expiresAt));
+        boolean newlyAlerted = prev == null || !prev.targetPlayerId().equals(attacker.getUniqueId());
+        snowman.setTarget(attacker);
+        snowman.getPathfinder().moveTo(attacker, chaseSpeed);
+        if (newlyAlerted) {
+            snowman.getWorld().spawnParticle(
+                    Particle.ANGRY_VILLAGER,
+                    snowman.getLocation().add(0.0, 1.9, 0.0),
+                    4, 0.3, 0.25, 0.3, 0.0);
+        }
+        return newlyAlerted;
+    }
+
+    private void clearSnowmanAngerFor(UUID playerId) {
+        if (angrySnowmen.isEmpty()) return;
+        Iterator<Map.Entry<UUID, SnowmanAnger>> it = angrySnowmen.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, SnowmanAnger> entry = it.next();
+            if (!playerId.equals(entry.getValue().targetPlayerId())) continue;
+            Entity entity = Bukkit.getEntity(entry.getKey());
+            if (entity instanceof Snowman snowman && snowman.getTarget() != null
+                    && playerId.equals(snowman.getTarget().getUniqueId())) {
+                snowman.setTarget(null);
+            }
+            it.remove();
+        }
+    }
+
+    private void tickAngrySnowmen() {
+        if (angrySnowmen.isEmpty()) return;
+        if (!getConfig().getBoolean("snowman-pack-aggro.enabled", true)) {
+            for (Map.Entry<UUID, SnowmanAnger> entry : angrySnowmen.entrySet()) {
+                Entity entity = Bukkit.getEntity(entry.getKey());
+                if (entity instanceof Snowman snowman) {
+                    snowman.setTarget(null);
+                }
+            }
+            angrySnowmen.clear();
+            return;
+        }
+
+        double maxChase = Math.max(8.0, getConfig().getDouble("snowman-pack-aggro.max-chase-distance", 48.0));
+        double chaseSpeed = clampSnowmanChaseSpeed(getConfig().getDouble("snowman-pack-aggro.speed-multiplier", 1.35));
+        long now = System.currentTimeMillis();
+
+        Iterator<Map.Entry<UUID, SnowmanAnger>> it = angrySnowmen.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, SnowmanAnger> entry = it.next();
+            Entity entity = Bukkit.getEntity(entry.getKey());
+            if (!(entity instanceof Snowman snowman) || !snowman.isValid() || snowman.isDead()) {
+                it.remove();
+                continue;
+            }
+            SnowmanAnger anger = entry.getValue();
+            Player target = Bukkit.getPlayer(anger.targetPlayerId());
+            boolean sameWorld = target != null && target.getWorld().equals(snowman.getWorld());
+            double distSq = sameWorld ? snowman.getLocation().distanceSquared(target.getLocation()) : Double.MAX_VALUE;
+            boolean keep = target != null && shouldKeepSnowmanAnger(
+                    now,
+                    anger.expiresAtMillis(),
+                    target.isOnline(),
+                    !target.isDead(),
+                    target.getGameMode(),
+                    sameWorld,
+                    distSq,
+                    maxChase);
+            if (!keep) {
+                if (snowman.getTarget() != null && anger.targetPlayerId().equals(snowman.getTarget().getUniqueId())) {
+                    snowman.setTarget(null);
+                }
+                it.remove();
+                continue;
+            }
+            if (snowman.getTarget() == null || !anger.targetPlayerId().equals(snowman.getTarget().getUniqueId())) {
+                snowman.setTarget(target);
+            }
+            if (distSq > 64.0) {
+                snowman.getPathfinder().moveTo(target, chaseSpeed);
+            }
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
